@@ -39,7 +39,7 @@ val ValidGreen = Color(0xFF81C784)
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit = {}
+    onAuthSuccess: (isAdmin: Boolean) -> Unit = {}
 ) {
     var isLoginTab by remember { mutableStateOf(true) }
 
@@ -182,7 +182,7 @@ fun AuthScreen(
                     CustomTextField(
                         value = loginEmail,
                         onValueChange = { loginEmail = it },
-                        placeholder = "nama@email.com",
+                        placeholder = "nama@email.com (atau admin@levelupp.id)",
                         leadingEmoji = "✉️",
                         keyboardType = KeyboardType.Email
                     )
@@ -207,7 +207,10 @@ fun AuthScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         Button(
-                            onClick = { onAuthSuccess() },
+                            onClick = {
+                                val isAdmin = loginEmail.trim().equals("admin@levelupp.id", ignoreCase = true)
+                                onAuthSuccess(isAdmin)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(54.dp),
@@ -377,7 +380,7 @@ fun AuthScreen(
                     Spacer(modifier = Modifier.height(20.dp))
 
                     Button(
-                        onClick = { onAuthSuccess() },
+                        onClick = { onAuthSuccess(false) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp),
@@ -425,7 +428,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(20.dp))
 
                 OutlinedButton(
-                    onClick = { onAuthSuccess() },
+                    onClick = { onAuthSuccess(false) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
