@@ -1,5 +1,3 @@
-// LOKASI FILE: app/src/main/java/com/example/apk/ui/theme/LevelUpApp.kt
-// Pengatur layar utama. Beranda = ringkasan + riwayat. Fitur dibuka dari tab Jelajah.
 package com.example.apk.ui
 
 import androidx.activity.compose.BackHandler
@@ -108,6 +106,10 @@ import com.example.apk.ui.theme.LuTeal
 import com.example.apk.ui.theme.LuTextDark
 import com.example.apk.ui.theme.LuTextGray
 import com.example.apk.ui.theme.LuTrack
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -115,13 +117,13 @@ import java.util.Locale
 
 private val LogoutRed = Color(0xFFD32F2F)
 
-enum class Stage { SPLASH, LOGIN, REGISTER, FORGOT, MAIN }
+enum class Stage { SPLASH, LOGIN, REGISTER, FORGOT, MAIN, ADMIN }
 
 @Composable
 fun LevelUpApp() {
     var stage by rememberSaveable { mutableStateOf(Stage.SPLASH) }
     val appContext = LocalContext.current.applicationContext
-    
+
     BackHandler(enabled = stage == Stage.REGISTER || stage == Stage.FORGOT) {
         stage = Stage.LOGIN
     }
@@ -129,10 +131,22 @@ fun LevelUpApp() {
     Crossfade(targetState = stage, animationSpec = tween(300), label = "stage") { current ->
         when (current) {
             Stage.SPLASH -> SplashScreen(
-                onFinished = { stage = if (AuthManager.isLoggedIn) Stage.MAIN else Stage.LOGIN }
+                onFinished = {
+                    if (!AuthManager.isLoggedIn) {
+                        stage = Stage.LOGIN
+                    } else {
+                        AuthManager.fetchUserRole { role ->
+                            stage = if (role == "admin") Stage.ADMIN else Stage.MAIN
+                        }
+                    }
+                }
             )
             Stage.LOGIN -> LoginScreen(
-                onLogin = { stage = Stage.MAIN },
+                onLogin = {
+                    AuthManager.fetchUserRole { role ->
+                        stage = if (role == "admin") Stage.ADMIN else Stage.MAIN
+                    }
+                },
                 onGoRegister = { stage = Stage.REGISTER },
                 onGoForgot = { stage = Stage.FORGOT }
             )
@@ -151,15 +165,20 @@ fun LevelUpApp() {
                     stage = Stage.LOGIN
                 }
             )
+            Stage.ADMIN -> AdminShell(
+                onLogout = {
+                    AuthManager.signOut()
+                    ReminderPrefs.clearUserData(appContext)
+                    ReminderScheduler.cancelAll(appContext)
+                    stage = Stage.LOGIN
+                }
+            )
         }
     }
 }
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
-// Indeks layar fitur: 0 = Up Live (Kesehatan), 1 = Up Save (Sanitasi), 2 = Up Task (Pendidikan), 3 = Manual Book,
-// 4 = Minum Air Putih (dibuka dari Up Live; tombol Kembali membawa ke Up Live).
-// Tab: 0 Beranda, 1 Jelajah, 2 Progres, 3 Profil.
 @Composable
 fun MainShell(onLogout: () -> Unit = {}) {
     val tabs = listOf(
@@ -171,9 +190,10 @@ fun MainShell(onLogout: () -> Unit = {}) {
     var selected by rememberSaveable { mutableIntStateOf(0) }
     var openIdx by rememberSaveable { mutableIntStateOf(-1) }
     var cameFromHome by rememberSaveable { mutableStateOf(false) }
-    val userName = remember { AuthManager.displayName }
-    val userEmail = remember { AuthManager.email }
-    
+
+    val userName = AuthManager.displayName
+    val userEmail = AuthManager.email
+
     val shellContext = LocalContext.current.applicationContext
     val requestNotifPermission = rememberNotificationPermissionRequester()
     LaunchedEffect(Unit) {
@@ -197,8 +217,6 @@ fun MainShell(onLogout: () -> Unit = {}) {
         }
     }
 
-    // Tanggal hari ini dicek ulang tiap 30 detik. Setelah lewat tengah malam, key berganti,
-    // pendengar data dipasang ulang untuk tanggal baru, dan centang hari baru mulai kosong.
     var todayKey by remember { mutableStateOf(HabitRepository.todayKey()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -208,13 +226,9 @@ fun MainShell(onLogout: () -> Unit = {}) {
         }
     }
 
-    val initialHabits: List<Habit> = emptyList()
-    val initialDone: Set<String> = emptySet()
-    val initialHistory: Map<String, Set<String>> = emptyMap()
-
-    var habits by remember { mutableStateOf(initialHabits) }
-    var done by remember { mutableStateOf(initialDone) }
-    var history by remember { mutableStateOf(initialHistory) }
+    var habits by remember { mutableStateOf<List<Habit>>(emptyList()) }
+    var done by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var history by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var seeded by remember { mutableStateOf(false) }
 
     DisposableEffect(todayKey) {
@@ -246,7 +260,6 @@ fun MainShell(onLogout: () -> Unit = {}) {
 
     fun closeModule() {
         if (openIdx == 4) {
-            // Dari Minum Air Putih kembali ke layar Up Live.
             openIdx = 0
             return
         }
@@ -324,7 +337,15 @@ fun MainShell(onLogout: () -> Unit = {}) {
                     todayKey = todayKey
                 )
                 selected == 3 -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
-                    ProfileScreen(userName, userEmail, onLogout)
+                    ProfileScreen(
+                        name = userName,
+                        email = userEmail,
+                        habits = habits,
+                        history = history,
+                        done = done,
+                        todayKey = todayKey,
+                        onLogout = onLogout
+                    )
                 }
                 else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
                     PlaceholderScreen(tabs[selected].label)
@@ -400,20 +421,84 @@ private fun PlaceholderScreen(name: String) {
 fun ProfileScreen(
     name: String,
     email: String,
+    habits: List<Habit>,
+    history: Map<String, Set<String>>,
+    done: Set<String>,
+    todayKey: String,
     onLogout: () -> Unit
 ) {
-    val displayName = name.takeIf { it.isNotBlank() } ?: "Pengguna"
-    val displayEmail = email.takeIf { it.isNotBlank() } ?: "-"
-    val initial = displayName.first().uppercaseChar().toString()
+    val uid = FirebaseAuth.getInstance().currentUser?.uid
+    val db = remember { FirebaseFirestore.getInstance() }
 
-    // State Informasi Pribadi
-    var gender by rememberSaveable { mutableStateOf("Perempuan") }
-    var birthPlace by rememberSaveable { mutableStateOf("Gresik") }
-    var birthDate by rememberSaveable { mutableStateOf("2007-03-24") }
+    var profileName by remember(name) { mutableStateOf(name.ifBlank { "Pengguna" }) }
+    var gender by remember { mutableStateOf("") }
+    var birthPlace by remember { mutableStateOf("") }
+    var birthDate by remember { mutableStateOf("") }
+    var totalFocusSessions by remember { mutableIntStateOf(0) }
+
     var showEditDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
 
-    // State Pengaturan Aplikasi
+    // Sinkronisasi Real-Time Profil Pengguna & Total Sesi Fokus dari Firestore
+    DisposableEffect(uid) {
+        if (uid == null) return@DisposableEffect onDispose { }
+
+        val userListener = db.collection("users").document(uid)
+            .addSnapshotListener { snap, _ ->
+                if (snap != null && snap.exists()) {
+                    val fName = snap.getString("name").orEmpty()
+                    if (fName.isNotBlank()) {
+                        profileName = fName
+                        AuthManager.updateLocalDisplayName(fName)
+                    }
+                    gender = snap.getString("gender").orEmpty()
+                    birthPlace = snap.getString("birthPlace").orEmpty()
+                    birthDate = snap.getString("birthDate").orEmpty()
+                }
+            }
+
+        val daysListener = db.collection("users").document(uid)
+            .collection("days")
+            .addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    totalFocusSessions = snap.documents.sumOf { doc ->
+                        (doc.getLong("focusSessions") ?: 0L).toInt()
+                    }
+                }
+            }
+
+        onDispose {
+            userListener.remove()
+            daysListener.remove()
+        }
+    }
+
+    // Perhitungan Statistik Asli dari Riwayat Misi Pengguna
+    val mergedHistory = history.toMutableMap().apply { put(todayKey, done) }
+    val orderedDays = mergedHistory.keys.sortedDescending()
+    val totalHabits = habits.size.coerceAtLeast(1)
+
+    var streak = 0
+    for (day in orderedDays) {
+        val count = mergedHistory[day]?.count { id -> habits.any { it.id == id } } ?: 0
+        if (count > 0) streak++ else break
+    }
+
+    val activeDays = orderedDays.filter { day ->
+        (mergedHistory[day]?.count { id -> habits.any { it.id == id } } ?: 0) > 0
+    }
+    val disciplineScore = if (activeDays.isEmpty()) {
+        0
+    } else {
+        activeDays.sumOf { day ->
+            val c = mergedHistory[day]?.count { id -> habits.any { it.id == id } } ?: 0
+            (c * 100) / totalHabits
+        } / activeDays.size
+    }
+
+    val displayEmail = email.takeIf { it.isNotBlank() } ?: "-"
+    val initial = profileName.firstOrNull()?.uppercaseChar()?.toString() ?: "P"
+
     val reminderContext = LocalContext.current.applicationContext
     var smartReminder by remember { mutableStateOf(ReminderPrefs.enabled(reminderContext)) }
     val requestNotifPermission = rememberNotificationPermissionRequester()
@@ -466,7 +551,7 @@ fun ProfileScreen(
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(displayName, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = LuTextDark)
+                        Text(profileName, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = LuTextDark)
                         Spacer(Modifier.height(2.dp))
                         Text(displayEmail, fontSize = 13.sp, color = LuTextGray)
                         Spacer(Modifier.height(8.dp))
@@ -477,7 +562,7 @@ fun ProfileScreen(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "Mahasiswa • Target Disiplin Aktif",
+                                text = "Mahasiswa • Akun Terverifikasi",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = LuPrimary
@@ -490,15 +575,15 @@ fun ProfileScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // 2. RINGKASAN STATISTIK KEDISIPLINAN
+        // 2. RINGKASAN STATISTIK KEDISIPLINAN ASLI
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             listOf(
-                Triple("7 Hari", "Daily Streak", Color(0xFFD97706)),
-                Triple("88%", "Skor Disiplin", Color(0xFF0F766E)),
-                Triple("12 Sesi", "Fokus Belajar", LuPrimary)
+                Triple("$streak Hari", "Daily Streak", Color(0xFFD97706)),
+                Triple("$disciplineScore%", "Skor Disiplin", Color(0xFF0F766E)),
+                Triple("$totalFocusSessions Sesi", "Fokus Belajar", LuPrimary)
             ).forEach { (value, label, accent) ->
                 Card(
                     modifier = Modifier.weight(1f),
@@ -522,7 +607,7 @@ fun ProfileScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // 3. KARTU INFORMASI PRIBADI
+        // 3. KARTU INFORMASI PRIBADI (TERSINKRONISASI KE FIRESTORE)
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -547,7 +632,7 @@ fun ProfileScreen(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         Text(
-                            text = "Ubah",
+                            text = "Lengkapi / Ubah",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = LuPrimary
@@ -569,8 +654,21 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Text("Nama Lengkap", fontSize = 13.sp, color = LuTextGray)
+                        Text(profileName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = LuTextDark)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("Jenis Kelamin", fontSize = 13.sp, color = LuTextGray)
-                        Text(gender, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = LuTextDark)
+                        Text(
+                            text = gender.ifBlank { "Belum diisi" },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (gender.isBlank()) LuTextGray else LuTextDark
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -578,7 +676,12 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Tempat Lahir", fontSize = 13.sp, color = LuTextGray)
-                        Text(birthPlace, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = LuTextDark)
+                        Text(
+                            text = birthPlace.ifBlank { "Belum diisi" },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (birthPlace.isBlank()) LuTextGray else LuTextDark
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -586,7 +689,12 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Tanggal Lahir", fontSize = 13.sp, color = LuTextGray)
-                        Text(birthDate, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = LuTextDark)
+                        Text(
+                            text = birthDate.ifBlank { "Belum diisi" },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (birthDate.isBlank()) LuTextGray else LuTextDark
+                        )
                     }
                 }
             }
@@ -624,7 +732,7 @@ fun ProfileScreen(
                             color = LuTextDark
                         )
                         Text(
-                            text = "Pengingat lokal offline untuk cek listrik & tidur",
+                            text = "Pengingat lokal untuk cek listrik & jadwal tidur",
                             fontSize = 12.sp,
                             color = LuTextGray
                         )
@@ -640,9 +748,9 @@ fun ProfileScreen(
                         }
                     )
                 }
-                
+
                 ReminderExtras(enabled = smartReminder)
-                
+
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
                     color = Color(0xFFF1F5F9),
@@ -725,23 +833,32 @@ fun ProfileScreen(
         )
     }
 
-    // DIALOG UBAH INFORMASI PRIBADI
+    // DIALOG SIMPAN INFORMASI PRIBADI KE FIRESTORE
     if (showEditDialog) {
+        var tempName by remember { mutableStateOf(profileName) }
         var tempGender by remember { mutableStateOf(gender) }
         var tempBirthPlace by remember { mutableStateOf(birthPlace) }
         var tempBirthDate by remember { mutableStateOf(birthDate) }
 
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
+            containerColor = LuSurface,
             title = {
                 Text("Ubah Informasi Pribadi", fontWeight = FontWeight.Bold, color = LuTextDark)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
+                        value = tempName,
+                        onValueChange = { tempName = it },
+                        label = { Text("Nama Lengkap") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
                         value = tempGender,
                         onValueChange = { tempGender = it },
-                        label = { Text("Jenis Kelamin") },
+                        label = { Text("Jenis Kelamin (Laki-laki / Perempuan)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -764,9 +881,35 @@ fun ProfileScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        gender = tempGender.ifBlank { gender }
-                        birthPlace = tempBirthPlace.ifBlank { birthPlace }
-                        birthDate = tempBirthDate.ifBlank { birthDate }
+                        val cleanName = tempName.trim().ifBlank { profileName }
+                        val cleanGender = tempGender.trim()
+                        val cleanPlace = tempBirthPlace.trim()
+                        val cleanDate = tempBirthDate.trim()
+
+                        profileName = cleanName
+                        gender = cleanGender
+                        birthPlace = cleanPlace
+                        birthDate = cleanDate
+                        AuthManager.updateLocalDisplayName(cleanName)
+
+                        val currentUser = FirebaseAuth.getInstance().currentUser
+                        if (currentUser != null) {
+                            val req = UserProfileChangeRequest.Builder()
+                                .setDisplayName(cleanName)
+                                .build()
+                            currentUser.updateProfile(req)
+
+                            db.collection("users").document(currentUser.uid)
+                                .set(
+                                    mapOf(
+                                        "name" to cleanName,
+                                        "gender" to cleanGender,
+                                        "birthPlace" to cleanPlace,
+                                        "birthDate" to cleanDate
+                                    ),
+                                    SetOptions.merge()
+                                )
+                        }
                         showEditDialog = false
                     }
                 ) {
@@ -889,7 +1032,6 @@ private fun ExploreScreen(
         Text("Temukan modul rutin & inspirasi aksi SDG harian", fontSize = 14.sp, color = LuTextGray)
         Spacer(Modifier.height(16.dp))
 
-        // 1. BANNER WAWASAN SDG INTERAKTIF
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -949,7 +1091,6 @@ private fun ExploreScreen(
 
         Spacer(Modifier.height(22.dp))
 
-        // 2. EKSPLORASI MODUL UTAMA (3 UP)
         Text(
             text = "Pilih Modul Aktivitas",
             fontSize = 17.sp,
@@ -972,7 +1113,6 @@ private fun ExploreScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        // 3. KATALOG IDE KEBIASAAN SDG DENGAN FILTER KATEGORI
         Text(
             text = "Katalog Kebiasaan Mikro",
             fontSize = 17.sp,
@@ -1199,7 +1339,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text("Halo, $userName! 👋", fontSize = 14.sp, color = LuTextGray)
+                        Text("Halo, ${userName.ifBlank { "Teman" }}! 👋", fontSize = 14.sp, color = LuTextGray)
                         Text("Level Up", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = LuTextDark)
                     }
                     Box(
@@ -1589,9 +1729,9 @@ private fun ModuleScreen(
     val progress = if (items.isEmpty()) 0f else doneCount.toFloat() / items.size
     val fg = moduleColors(module).second
     val hint = when (module) {
-        HabitModule.HEALTH -> "Minum air dicatat di layar Minum Air Putih. Jam tidur dan aktivitas fisik menyusul."
+        HabitModule.HEALTH -> "Minum air dicatat di layar Minum Air Putih. Jam tidur dan pola makan diatur di Up Live."
         HabitModule.SANITATION -> "Daftar perangkat elektronik milikmu sendiri ada di layar Up Save."
-        HabitModule.EDUCATION -> "Timer Pomodoro dan daftar tugas akan menyusul di sini."
+        HabitModule.EDUCATION -> "Timer Pomodoro dan daftar tugas ada di layar Up Task."
     }
 
     Column(
@@ -1697,29 +1837,6 @@ private fun ModuleScreen(
         Spacer(Modifier.height(16.dp))
         Text(hint, fontSize = 12.sp, color = LuTextGray)
         Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun ManualBookScreen(onBack: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali", tint = LuTextDark)
-            }
-            Text("Manual Book", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = LuTextDark)
-        }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Tips dan panduan singkat segera hadir.", color = LuTextGray, fontSize = 14.sp)
-        }
     }
 }
 

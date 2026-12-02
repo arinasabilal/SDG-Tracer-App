@@ -1,6 +1,5 @@
-// LOKASI: app/src/main/java/com/example/apk/data/LiveStore.kt (file BARU)
+// LOKASI: app/src/main/java/com/example/apk/data/LiveStore.kt
 // Up Live: jadwal tidur, status tidur/bangun, dan catatan makan.
-// Memakai dokumen yang sama dengan sebelumnya, jadi jam tidur yang sudah tersimpan tetap terbaca.
 //   users/{uid}/settings/live      -> bedMinutes, wakeMinutes, windDownMinutes, trackerDays, trackerStart
 //   users/{uid}/days/{tanggal}     -> sleepBed, sleepWake (boolean), meals (daftar)
 package com.example.apk.data

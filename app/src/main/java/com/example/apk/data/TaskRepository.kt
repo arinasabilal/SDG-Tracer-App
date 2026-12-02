@@ -1,6 +1,6 @@
-// LOKASI: app/src/main/java/com/example/apk/data/TaskRepository.kt (file BARU)
+// LOKASI: app/src/main/java/com/example/apk/data/TaskRepository.kt
 // Up Task: daftar tugas, pengaturan timer fokus, dan catatan sesi fokus harian.
-// Struktur: users/{uid}/tasks/{id} (title, deadline, priority, done, createdAt)
+// Struktur: users/{uid}/tasks/{id} (title, deadline, priority, done, createdAt, course)
 //           users/{uid}/settings/focus (focusMinutes, breakMinutes)
 //           users/{uid}/days/{tanggal} (focusMinutes, focusSessions)
 package com.example.apk.data
@@ -70,7 +70,7 @@ object TaskRepository {
         )
     }
 
-        // Mengubah isi tugas. Status selesai dan waktu dibuat tidak ikut berubah.
+    // Mengubah isi tugas. Status selesai dan waktu dibuat tidak ikut berubah.
     fun updateTask(id: String, title: String, deadline: String, priority: Int, course: String) {
         userDoc()?.collection("tasks")?.document(id)?.update(
             mapOf(
@@ -81,7 +81,7 @@ object TaskRepository {
             )
         )
     }
-    
+
     fun setTaskDone(id: String, done: Boolean) {
         userDoc()?.collection("tasks")?.document(id)?.update("done", done)
     }

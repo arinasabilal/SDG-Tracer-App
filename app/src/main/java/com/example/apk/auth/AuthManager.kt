@@ -1,172 +1,225 @@
-// LOKASI DI GITHUB (file BARU): app/src/main/java/com/example/apk/auth/AuthManager.kt
-// Semua logika Firebase Authentication ada di sini. Layar hanya memanggil fungsi di bawah ini.
-// Aturan: jangan ubah nama fungsi dan parameternya kalau mengubah tampilan.
+// LOKASI FILE: app/src/main/java/com/example/apk/auth/AuthManager.kt
 package com.example.apk.auth
 
-import android.util.Patterns
-import android.content.Context
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
-import com.google.firebase.auth.GoogleAuthProvider
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
-import com.google.firebase.FirebaseNetworkException
-import com.google.firebase.FirebaseTooManyRequestsException
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.apk.ui.ADMIN_EMAIL
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
-import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 
 object AuthManager {
+    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val db: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
 
-    private fun auth(): FirebaseAuth = FirebaseAuth.getInstance()
+    var isLoggedIn by mutableStateOf(auth.currentUser != null)
+        private set
 
-    // True kalau pengguna masih login (Firebase mengingat sesi walau app ditutup).
-    val isLoggedIn: Boolean
-        get() = auth().currentUser != null
+    var displayName by mutableStateOf(resolveInitialName())
+        private set
 
-    val email: String
-        get() = auth().currentUser?.email.orEmpty()
+    var email by mutableStateOf(auth.currentUser?.email.orEmpty())
+        private set
 
-    // Nama untuk sapaan: nama yang diisi saat daftar, kalau kosong pakai bagian depan email.
-    val displayName: String
-        get() {
-            val user = auth().currentUser
-            val name = user?.displayName
-            if (!name.isNullOrBlank()) return name
-            val mail = user?.email
-            if (!mail.isNullOrBlank()) return mail.substringBefore("@")
-            return "Pengguna"
+    var isAdmin by mutableStateOf(
+        auth.currentUser?.email?.trim()?.equals(ADMIN_EMAIL, ignoreCase = true) == true
+    )
+        private set
+
+    init {
+        auth.currentUser?.let { user ->
+            fetchUserRoleAndProfile(user.uid, user.email.orEmpty())
         }
+    }
 
-    fun isValidEmail(value: String): Boolean =
-        Patterns.EMAIL_ADDRESS.matcher(value.trim()).matches()
+    private fun resolveInitialName(): String {
+        val user = auth.currentUser ?: return ""
+        val profileName = user.displayName?.trim().orEmpty()
+        if (profileName.isNotEmpty()) return profileName
+        return user.email?.substringBefore("@")
+            ?.replaceFirstChar { it.uppercaseChar() }
+            .orEmpty()
+    }
 
-    // onDone(null) = berhasil, onDone("pesan") = gagal dengan pesan untuk ditampilkan.
-    fun signIn(email: String, password: String, onDone: (String?) -> Unit) {
-        auth().signInWithEmailAndPassword(email.trim(), password)
-            .addOnCompleteListener { task ->
-                onDone(if (task.isSuccessful) null else friendlyMessage(task.exception))
+    private fun fetchUserRoleAndProfile(uid: String, userEmail: String) {
+        db.collection("users").document(uid).get()
+            .addOnSuccessListener { doc ->
+                val firestoreName = doc.getString("name")?.trim().orEmpty()
+                if (firestoreName.isNotEmpty()) {
+                    displayName = firestoreName
+                }
+                val role = doc.getString("role")
+                isAdmin = role == "admin" || userEmail.trim().equals(ADMIN_EMAIL, ignoreCase = true)
             }
     }
 
-    fun register(name: String, email: String, password: String, onDone: (String?) -> Unit) {
-        auth().createUserWithEmailAndPassword(email.trim(), password)
-            .addOnCompleteListener { task ->
-                if (!task.isSuccessful) {
-                    onDone(friendlyMessage(task.exception))
-                } else {
-                    val user = task.result?.user
-                    val cleanName = name.trim()
-                    if (user != null && cleanName.isNotEmpty()) {
-                        val request = UserProfileChangeRequest.Builder()
-                            .setDisplayName(cleanName)
-                            .build()
-                        // Akun sudah jadi. Gagal menyimpan nama tidak membatalkan pendaftaran.
-                        user.updateProfile(request).addOnCompleteListener { onDone(null) }
-                    } else {
-                        onDone(null)
+    private fun refreshStateFromFirebase() {
+        val user = auth.currentUser
+        isLoggedIn = user != null
+        email = user?.email.orEmpty()
+        displayName = resolveInitialName()
+        isAdmin = email.trim().equals(ADMIN_EMAIL, ignoreCase = true)
+        if (user != null) {
+            fetchUserRoleAndProfile(user.uid, email)
+        }
+    }
+
+    private fun syncUserDocument(
+        uid: String,
+        name: String,
+        userEmail: String,
+        onComplete: (() -> Unit)? = null
+    ) {
+        val docRef = db.collection("users").document(uid)
+        docRef.get()
+            .addOnSuccessListener { existing ->
+                val currentRole = existing.getString("role")
+                val resolvedRole = when {
+                    userEmail.trim().equals(ADMIN_EMAIL, ignoreCase = true) -> "admin"
+                    currentRole == "admin" -> "admin"
+                    else -> "student"
+                }
+                isAdmin = resolvedRole == "admin"
+
+                val data = hashMapOf<String, Any>(
+                    "email" to userEmail,
+                    "role" to resolvedRole,
+                    "active" to (existing.getBoolean("active") ?: true)
+                )
+                if (name.isNotBlank()) {
+                    data["name"] = name
+                }
+                docRef.set(data, SetOptions.merge())
+                    .addOnCompleteListener { onComplete?.invoke() }
+            }
+            .addOnFailureListener {
+                onComplete?.invoke()
+            }
+    }
+
+    fun updateLocalDisplayName(newName: String) {
+        if (newName.isNotBlank()) {
+            displayName = newName.trim()
+        }
+    }
+
+    fun signIn(
+        inputEmail: String,
+        inputPassword: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val cleanEmail = inputEmail.trim()
+        auth.signInWithEmailAndPassword(cleanEmail, inputPassword)
+            .addOnSuccessListener { result ->
+                refreshStateFromFirebase()
+                val user = result.user
+                if (user != null) {
+                    syncUserDocument(user.uid, displayName, cleanEmail) {
+                        onResult(true, null)
                     }
+                } else {
+                    onResult(true, null)
                 }
             }
+            .addOnFailureListener { e ->
+                val msg = when (e) {
+                    is FirebaseAuthInvalidUserException -> "Akun tidak ditemukan. Silakan daftar terlebih dahulu."
+                    is FirebaseAuthInvalidCredentialsException -> "Email atau kata sandi salah."
+                    else -> e.localizedMessage ?: "Gagal masuk. Periksa koneksi internetmu."
+                }
+                onResult(false, msg)
+            }
     }
 
-    fun sendPasswordReset(email: String, onDone: (String?) -> Unit) {
-        auth().sendPasswordResetEmail(email.trim())
-            .addOnCompleteListener { task ->
-                val e = task.exception
-                // Email yang tidak terdaftar sengaja dianggap berhasil, supaya orang lain
-                // tidak bisa mengecek email siapa yang punya akun.
-                onDone(
-                    if (task.isSuccessful || e is FirebaseAuthInvalidUserException) null
-                    else friendlyMessage(e)
-                )
+    fun register(
+        fullName: String,
+        inputEmail: String,
+        inputPassword: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val cleanName = fullName.trim()
+        val cleanEmail = inputEmail.trim()
+
+        auth.createUserWithEmailAndPassword(cleanEmail, inputPassword)
+            .addOnSuccessListener { result ->
+                val user = result.user
+                if (user != null) {
+                    val profileUpdates = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(profileUpdates)
+                        .addOnCompleteListener {
+                            isLoggedIn = true
+                            displayName = cleanName
+                            email = cleanEmail
+                            syncUserDocument(user.uid, cleanName, cleanEmail) {
+                                onResult(true, null)
+                            }
+                        }
+                } else {
+                    refreshStateFromFirebase()
+                    onResult(true, null)
+                }
+            }
+            .addOnFailureListener { e ->
+                val msg = when (e) {
+                    is FirebaseAuthUserCollisionException -> "Email sudah terdaftar. Silakan masuk."
+                    is FirebaseAuthInvalidCredentialsException -> "Format email tidak valid atau sandi terlalu lemah."
+                    else -> e.localizedMessage ?: "Pendaftaran gagal. Coba lagi."
+                }
+                onResult(false, msg)
+            }
+    }
+
+    fun resetPassword(
+        inputEmail: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val cleanEmail = inputEmail.trim()
+        auth.sendPasswordResetEmail(cleanEmail)
+            .addOnSuccessListener {
+                onResult(true, null)
+            }
+            .addOnFailureListener { e ->
+                val msg = when (e) {
+                    is FirebaseAuthInvalidUserException -> "Email tidak terdaftar di sistem."
+                    else -> e.localizedMessage ?: "Gagal mengirim email reset kata sandi."
+                }
+                onResult(false, msg)
+            }
+    }
+
+    // Mengecek role di Firestore: "admin" atau selain itu
+    fun fetchUserRole(onResult: (String) -> Unit) {
+        val user = auth.currentUser
+        if (user == null) {
+            onResult("student")
+            return
+        }
+        db.collection("users").document(user.uid).get()
+            .addOnSuccessListener { doc ->
+                val role = doc.getString("role")
+                val isAdminUser = role == "admin" ||
+                        user.email.orEmpty().trim().equals(ADMIN_EMAIL, ignoreCase = true)
+                isAdmin = isAdminUser
+                onResult(if (isAdminUser) "admin" else (role ?: "student"))
+            }
+            .addOnFailureListener {
+                val byEmail = user.email.orEmpty().trim().equals(ADMIN_EMAIL, ignoreCase = true)
+                onResult(if (byEmail) "admin" else "student")
             }
     }
 
     fun signOut() {
-        auth().signOut()
-    }
-
-    // Id klien web dibuat otomatis oleh plugin google-services dari google-services.json,
-    // tapi hanya kalau login Google sudah diaktifkan di Firebase. Dibaca lewat nama supaya
-    // aplikasi tetap bisa dibangun sebelum file itu diperbarui.
-    private fun webClientId(context: Context): String? {
-        val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        return if (id == 0) null else context.getString(id)
-    }
-
-    // onDone(sukses, pesan):
-    //   (true, null)   = berhasil masuk (akun baru otomatis dibuat Firebase pada login pertama)
-    //   (false, null)  = pengguna menutup jendela pilih akun, tidak perlu pesan
-    //   (false, "...") = gagal, tampilkan pesan
-    fun signInWithGoogle(context: Context, scope: CoroutineScope, onDone: (Boolean, String?) -> Unit) {
-        val webClientId = webClientId(context)
-        if (webClientId == null) {
-            onDone(
-                false,
-                "Login Google belum aktif. Aktifkan di Firebase, lalu perbarui google-services.json."
-            )
-            return
-        }
-        scope.launch {
-            try {
-                val option = GetSignInWithGoogleOption.Builder(webClientId).build()
-                val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-                val result = CredentialManager.create(context).getCredential(context, request)
-                val credential = result.credential
-                if (credential is CustomCredential &&
-                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-                ) {
-                    val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                    auth().signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
-                        .addOnCompleteListener { task ->
-                            if (task.isSuccessful) {
-                                onDone(true, null)
-                            } else {
-                                val e = task.exception
-                                onDone(
-                                    false,
-                                    if (e is FirebaseNetworkException || e is FirebaseTooManyRequestsException) {
-                                        friendlyMessage(e)
-                                    } else {
-                                        "Gagal masuk dengan Google: ${e?.localizedMessage ?: "tidak diketahui"}"
-                                    }
-                                )
-                            }
-                        }
-                } else {
-                    onDone(false, "Jenis kredensial Google tidak dikenali.")
-                }
-            } catch (e: GetCredentialCancellationException) {
-                onDone(false, null)
-            } catch (e: NoCredentialException) {
-                onDone(false, "Tidak ada akun Google di HP ini. Tambahkan akun Google di Pengaturan, lalu coba lagi.")
-            } catch (e: GoogleIdTokenParsingException) {
-                onDone(false, "Respons Google tidak valid. Coba lagi.")
-            } catch (e: GetCredentialException) {
-                onDone(false, "Login Google gagal: ${e.message ?: "tidak diketahui"}")
-            }
-        }
-    }
-
-    // Urutan penting: WeakPassword adalah turunan InvalidCredentials, jadi dicek lebih dulu.
-    private fun friendlyMessage(e: Exception?): String = when (e) {
-        is FirebaseAuthWeakPasswordException -> "Kata sandi terlalu lemah (minimal 6 karakter)."
-        is FirebaseAuthUserCollisionException -> "Email ini sudah terdaftar. Silakan masuk."
-        is FirebaseAuthInvalidUserException,
-        is FirebaseAuthInvalidCredentialsException -> "Email atau kata sandi salah."
-        is FirebaseTooManyRequestsException -> "Terlalu banyak percobaan. Coba lagi beberapa menit lagi."
-        is FirebaseNetworkException -> "Tidak ada koneksi internet. Coba lagi."
-        else -> "Terjadi kesalahan: ${e?.localizedMessage ?: "tidak diketahui"}"
+        auth.signOut()
+        isLoggedIn = false
+        isAdmin = false
+        displayName = ""
+        email = ""
     }
 }
